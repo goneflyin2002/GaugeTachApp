@@ -289,6 +289,17 @@ class GaugeConnection extends ChangeNotifier {
     return _pump();
   }
 
+  /// Resolves once every queued command and nudge has been written, plus a
+  /// little time for a fresh status (sent 10x a second) to arrive.
+  Future<void> settle() async {
+    final t0 = DateTime.now();
+    while ((_sending || _queue.isNotEmpty || _pendingJog.abs() >= 0.005) &&
+        DateTime.now().difference(t0).inSeconds < 3) {
+      await Future.delayed(const Duration(milliseconds: 20));
+    }
+    await Future.delayed(const Duration(milliseconds: 250));
+  }
+
   /// Nudge the needle. Rapid taps are added together.
   void jog(double deg) {
     _pendingJog += deg;

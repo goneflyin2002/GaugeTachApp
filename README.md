@@ -42,14 +42,21 @@ need it). The app label is set by `android:label="Gauge Setup"`.
 - **Gauges nearby**: lists every gauge advertising the GaugeTach service.
   Each one is named `GaugeTach-XXXX` (from its chip ID), so several gauges in
   one car can be told apart.
-- **Live**: a drawn dial that follows the real needle, a slider to simulate
-  RPM, Sweep and Home buttons, and jog buttons plus "Set zero here".
-- **Setup**: cylinders / pulses per rev, input filtering, full scale, sweep,
+- **Live**: a drawn dial (a mark every 100 rpm from Min RPM, labels every
+  1000, the stop peg) that follows the real needle, a slider to simulate
+  RPM from Min to Max, and Sweep and Home buttons.
+- **Setup**: cylinders / pulses per rev, input filtering, Min RPM (the zero
+  mark, e.g. 700 on a Cobra dial) and Max RPM, sweep,
   power-up sweep, and **Park needle when ignition turns off** (firmware 0.6.0+,
   needs ignition sense on D9; shows the live ignition state).
 - **Needle**: speed, acceleration, deadband, 10-sweep step-loss test, drive
   strength, direction, homing.
-- **Calibrate**: up to 8 points for dials that aren't evenly spaced.
+- **Calibrate**: set the zero mark, then add points (up to 8, Min and Max
+  included, all between Min and Max RPM). Adding a point moves the needle to
+  where the gauge shows that reading now; nudge it onto the dial's mark with
+  the ±1° / ±0.2° buttons and tap OK. Tap a point to redo it. Min and Max are
+  the first and last points of the gauge's calibration table, so no firmware
+  change was needed.
 - **Firmware update** (icon at top right): checks `version.json` in the
   firmware repo on every connect, offers newer firmware, and installs it over
   Bluetooth. The gauge needs firmware 0.5.0 or later; flash that once over USB.

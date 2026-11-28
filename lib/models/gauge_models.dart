@@ -62,8 +62,14 @@ class GaugeConfig {
                 ))
             .toList();
 
-  /// Full-scale reading (top calibration point).
-  double get fullScale => cal.isEmpty ? 7000 : cal.last.value;
+  /// Max RPM: the top calibration point (end of the sweep).
+  double get maxRpm => cal.isEmpty ? 7000 : cal.last.value;
+
+  /// Min RPM: the bottom calibration point (the zero mark). The needle sits
+  /// there for any reading below it.
+  double get minRpm => cal.isEmpty ? 0 : cal.first.value;
+
+  double get fullScale => maxRpm;
 
   /// Same mapping the firmware uses: straight lines between cal points.
   double valueToDeg(double v) {

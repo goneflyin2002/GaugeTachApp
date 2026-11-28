@@ -90,23 +90,30 @@ class _DialPainter extends CustomPainter {
     canvas.drawArc(Rect.fromCircle(center: c, radius: r * 0.86), _rad(0),
         config.sweep * math.pi / 180, false, track);
 
-    // Ticks every 500, labels every 1000 (in thousands)
-    final full = config.fullScale;
-    final major = full > 20000 ? 5000.0 : 1000.0;
-    final minor = major / 2;
+    // Like a classic tach face: a mark every 100 rpm starting at Min RPM, a
+    // longer one every 500, and a labelled one every 1000 (in thousands).
+    // Every mark goes through the calibration, so the drawing bends the same
+    // way the real needle does.
+    final lo = config.minRpm, hi = config.maxRpm;
+    final major = hi > 20000 ? 5000.0 : 1000.0;
+    final minor = hi > 12000 ? major / 5 : major / 10;
     final tp = TextPainter(textDirection: TextDirection.ltr);
-    for (double v = 0; v <= full + 0.1; v += minor) {
-      final isMajor = (v % major).abs() < 0.1;
+    final first = (lo / minor).ceil() * minor;
+    final count = ((hi - first) / minor + 0.01).floor();
+    for (var k = 0; k <= count; k++) {
+      final v = first + k * minor;
+      final isMajor = (v % major).abs() < 0.1 || (major - v % major).abs() < 0.1;
+      final isHalf = !isMajor && ((v % (major / 2)).abs() < 0.1);
       final a = _rad(config.valueToDeg(v));
       final dir = Offset(math.cos(a), math.sin(a));
       final outer = c + dir * r * 0.92;
-      final inner = c + dir * r * (isMajor ? 0.78 : 0.84);
+      final inner = c + dir * r * (isMajor ? 0.78 : (isHalf ? 0.82 : 0.86));
       canvas.drawLine(
           inner,
           outer,
           Paint()
             ..color = isMajor ? ink : dim
-            ..strokeWidth = isMajor ? r * 0.025 : r * 0.012
+            ..strokeWidth = isMajor ? r * 0.025 : (isHalf ? r * 0.015 : r * 0.009)
             ..strokeCap = StrokeCap.round);
       if (isMajor) {
         tp.text = TextSpan(
@@ -118,6 +125,12 @@ class _DialPainter extends CustomPainter {
         tp.paint(canvas, p - Offset(tp.width / 2, tp.height / 2));
       }
     }
+
+    // The stop peg the needle rests on, just below the zero mark.
+    final pegDeg = -config.zeroOffset.clamp(3.0, 12.0).toDouble();
+    final pa = _rad(pegDeg);
+    canvas.drawCircle(c + Offset(math.cos(pa), math.sin(pa)) * r * 0.80, r * 0.025,
+        Paint()..color = dim);
 
     // Needle
     final a = _rad(needleDeg.clamp(-20.0, config.sweep + 20.0).toDouble());
