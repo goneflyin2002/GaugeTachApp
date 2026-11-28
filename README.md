@@ -88,9 +88,9 @@ together, so fast tapping can't back the gauge up.
 The app re-reads `0002` whenever `rev` in the status changes, so changes made
 from the Serial Monitor show up in the app too.
 
-## License note
+## Bluetooth library
 
-`flutter_blue_plus` 2.x is free for personal / hobby use (`License.nonprofit`
-in `gauge_ble.dart`) but requires a paid commercial license for for-profit
-use. If the gauge becomes a product, either buy that license or swap the BLE
-package. Only `gauge_ble.dart` would change.
+Bluetooth uses [`universal_ble`](https://pub.dev/packages/universal_ble)
+(BSD-3 licence, free for commercial use). Since app 0.8.0 it replaces
+`flutter_blue_plus`, whose licence needs a paid commercial licence for a
+product. All Bluetooth code is in `lib/ble/gauge_ble.dart`.

@@ -7,74 +7,127 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+import 'package:universal_ble/universal_ble.dart';
 
 import '../models/gauge_models.dart';
 
 /// Must match the UUIDs in the firmware.
 class GaugeUuids {
-  static final service = Guid('6a1f0001-3c2d-4b8e-9f10-7e5a2c9d4b01');
-  static final config = Guid('6a1f0002-3c2d-4b8e-9f10-7e5a2c9d4b01');
-  static final command = Guid('6a1f0003-3c2d-4b8e-9f10-7e5a2c9d4b01');
-  static final status = Guid('6a1f0004-3c2d-4b8e-9f10-7e5a2c9d4b01');
-  static final otaCtl = Guid('6a1f0005-3c2d-4b8e-9f10-7e5a2c9d4b01');
-  static final otaData = Guid('6a1f0006-3c2d-4b8e-9f10-7e5a2c9d4b01');
+  static const service = '6a1f0001-3c2d-4b8e-9f10-7e5a2c9d4b01';
+  static const config = '6a1f0002-3c2d-4b8e-9f10-7e5a2c9d4b01';
+  static const command = '6a1f0003-3c2d-4b8e-9f10-7e5a2c9d4b01';
+  static const status = '6a1f0004-3c2d-4b8e-9f10-7e5a2c9d4b01';
+  static const otaCtl = '6a1f0005-3c2d-4b8e-9f10-7e5a2c9d4b01';
+  static const otaData = '6a1f0006-3c2d-4b8e-9f10-7e5a2c9d4b01';
 }
 
-/// flutter_blue_plus 2.x asks you to declare your license.
-/// Personal / hobby use is `nonprofit`. Selling the app or kit as a
-/// business needs their paid `commercial` license.
-const fbpLicense = License.nonprofit;
+/// Bluetooth library: universal_ble (BSD-3 licence, free for commercial use).
 
 /// A gauge seen while scanning.
 class FoundGauge {
-  final BluetoothDevice device;
+  final String id; // the phone's ID for the gauge (its Bluetooth address on Android)
   final String name;
   final int rssi;
-  FoundGauge(this.device, this.name, this.rssi);
-  String get id => device.remoteId.str;
+  FoundGauge(this.id, this.name, this.rssi);
 }
 
 class GaugeScanner {
-  static Stream<List<FoundGauge>> get results =>
-      FlutterBluePlus.scanResults.map((list) => list
-          .map((r) => FoundGauge(
-                r.device,
-                r.advertisementData.advName.isNotEmpty
-                    ? r.advertisementData.advName
-                    : (r.device.platformName.isNotEmpty
-                        ? r.device.platformName
-                        : r.device.remoteId.str),
-                r.rssi,
-              ))
-          .toList());
+  // universal_ble reports each advertisement on its own, so the list of
+  // gauges seen during this scan is kept here.
+  static final Map<String, FoundGauge> _found = {};
+  static final _resultsCtl = StreamController<List<FoundGauge>>.broadcast();
+  static final _scanningCtl = StreamController<bool>.broadcast();
+  static StreamSubscription<BleDevice>? _scanSub;
+  static Timer? _scanTimer;
+  static bool _scanning = false;
 
-  static Stream<bool> get isScanning => FlutterBluePlus.isScanning;
+  static Stream<List<FoundGauge>> get results async* {
+    yield _found.values.toList();
+    yield* _resultsCtl.stream;
+  }
+
+  static Stream<bool> get isScanning async* {
+    yield _scanning;
+    yield* _scanningCtl.stream;
+  }
 
   /// true = Bluetooth on and permitted.
-  static Stream<bool> get adapterReady =>
-      FlutterBluePlus.adapterState.map((s) => s == BluetoothAdapterState.on);
+  static Stream<bool> get adapterReady async* {
+    await _ensurePermissions(); // availability reads "unauthorized" until allowed
+    try {
+      yield (await UniversalBle.getBluetoothAvailabilityState()) ==
+          AvailabilityState.poweredOn;
+    } catch (_) {
+      yield false;
+    }
+    yield* UniversalBle.availabilityStream
+        .map((s) => s == AvailabilityState.poweredOn);
+  }
 
-  static Future<void> start() => FlutterBluePlus.startScan(
-        withServices: [GaugeUuids.service],
-        timeout: const Duration(seconds: 8),
-      );
+  static void _setScanning(bool v) {
+    _scanning = v;
+    _scanningCtl.add(v);
+  }
 
-  static Future<void> stop() => FlutterBluePlus.stopScan();
+  // Asks for the Bluetooth permissions the first time. No location needed:
+  // the manifest says the scan is never used for location. Shared, so two
+  // callers at start-up don't open two permission dialogs.
+  static Future<void>? _perm;
+  static Future<void> _ensurePermissions() {
+    final p = _perm ??=
+        UniversalBle.requestPermissions(withAndroidFineLocation: false);
+    // If refused, ask again next time.
+    p.catchError((_) {
+      _perm = null;
+    });
+    return p.catchError((_) {});
+  }
+
+  static Future<void> start() async {
+    await stop();
+    await _ensurePermissions();
+
+    _found.clear();
+    _resultsCtl.add(const []);
+    _scanSub = UniversalBle.scanStream.listen((d) {
+      final n = d.name ?? '';
+      _found[d.deviceId] = FoundGauge(d.deviceId, n.isNotEmpty ? n : d.deviceId, d.rssi ?? 0);
+      _resultsCtl.add(_found.values.toList());
+    });
+    await UniversalBle.startScan(
+      scanFilter: ScanFilter(withServices: [GaugeUuids.service]),
+    );
+    _setScanning(true);
+    _scanTimer = Timer(const Duration(seconds: 8), stop);
+  }
+
+  static Future<void> stop() async {
+    _scanTimer?.cancel();
+    _scanTimer = null;
+    await _scanSub?.cancel();
+    _scanSub = null;
+    if (_scanning) {
+      try {
+        await UniversalBle.stopScan();
+      } catch (_) {}
+      _setScanning(false);
+    }
+  }
 
   static Future<void> turnOn() async {
     try {
-      await FlutterBluePlus.turnOn();
+      await UniversalBle.enableBluetooth();
     } catch (_) {}
   }
 }
 
 /// The connected gauge: settings, live status, and commands.
 class GaugeConnection extends ChangeNotifier {
-  BluetoothDevice? _device;
-  BluetoothCharacteristic? _cfgChar, _cmdChar, _statusChar, _otaCtl, _otaData;
-  StreamSubscription<BluetoothConnectionState>? _connSub;
-  StreamSubscription<List<int>>? _statusSub;
+  String? _id; // connected gauge
+  bool _hasOta = false;
+  int _mtu = 23;
+  StreamSubscription<bool>? _connSub;
+  StreamSubscription<Uint8List>? _statusSub;
 
   String name = '';
   bool connected = false;
@@ -85,52 +138,56 @@ class GaugeConnection extends ChangeNotifier {
   int _lastRev = -1;
   bool _readingCfg = false;
 
+  Future<void> _write(String char, List<int> data, {Duration? timeout}) =>
+      UniversalBle.write(_id!, GaugeUuids.service, char, Uint8List.fromList(data),
+          timeout: timeout);
+
   Future<bool> connect(FoundGauge g) async {
     await disconnect();
-    _device = g.device;
+    final id = g.id;
+    _id = id;
     name = g.name;
     error = null;
     notifyListeners();
 
-    final d = g.device;
     try {
-      await d.connect(license: fbpLicense, timeout: const Duration(seconds: 15));
+      await UniversalBle.connect(id, timeout: const Duration(seconds: 15));
+
+      final services = await UniversalBle.discoverServices(id);
+      final want = BleUuidParser.string(GaugeUuids.service);
+      final svc = services.firstWhere(
+        (s) => s.uuid == want,
+        orElse: () => throw Exception('Gauge service not found'),
+      );
+      final have = svc.characteristics.map((c) => c.uuid).toSet();
+      bool has(String u) => have.contains(BleUuidParser.string(u));
+      if (!has(GaugeUuids.config) || !has(GaugeUuids.command) || !has(GaugeUuids.status)) {
+        throw Exception('Gauge firmware is missing a characteristic (update the firmware)');
+      }
+      _hasOta = has(GaugeUuids.otaCtl) && has(GaugeUuids.otaData);
+
+      // Big packets, so a firmware chunk or several commands fit in one write.
+      try {
+        _mtu = await UniversalBle.requestMtu(id, 517);
+      } catch (_) {
+        _mtu = 23;
+      }
 
       // Ask Android for the fastest connection interval (~7.5-15 ms instead
       // of ~50 ms), so each command gets through quickly.
       try {
-        await d.requestConnectionPriority(
-            connectionPriorityRequest: ConnectionPriority.high);
+        await UniversalBle.requestConnectionPriority(
+            id, BleConnectionPriority.highPerformance);
       } catch (_) {}
 
-      final services = await d.discoverServices();
-      final svc = services.firstWhere(
-        (s) => s.uuid == GaugeUuids.service,
-        orElse: () => throw Exception('Gauge service not found'),
-      );
-      for (final c in svc.characteristics) {
-        if (c.uuid == GaugeUuids.config) {
-          _cfgChar = c;
-        } else if (c.uuid == GaugeUuids.command) {
-          _cmdChar = c;
-        } else if (c.uuid == GaugeUuids.status) {
-          _statusChar = c;
-        } else if (c.uuid == GaugeUuids.otaCtl) {
-          _otaCtl = c;
-        } else if (c.uuid == GaugeUuids.otaData) {
-          _otaData = c;
-        }
-      }
-      if (_cfgChar == null || _cmdChar == null || _statusChar == null) {
-        throw Exception('Gauge firmware is missing a characteristic (update the firmware)');
-      }
-
-      _statusSub = _statusChar!.onValueReceived.listen(_onStatus);
-      await _statusChar!.setNotifyValue(true);
+      _statusSub = UniversalBle.characteristicValueStream(id, GaugeUuids.status,
+              serviceId: GaugeUuids.service)
+          .listen(_onStatus);
+      await UniversalBle.subscribeNotifications(id, GaugeUuids.service, GaugeUuids.status);
       await refreshConfig();
 
-      _connSub = d.connectionState.listen((s) {
-        if (s == BluetoothConnectionState.disconnected && connected) {
+      _connSub = UniversalBle.connectionStream(id).listen((isConn) {
+        if (!isConn && connected) {
           _cleanup();
           error = 'Gauge disconnected';
           notifyListeners();
@@ -143,7 +200,7 @@ class GaugeConnection extends ChangeNotifier {
     } catch (e) {
       error = e.toString();
       try {
-        await d.disconnect();
+        await UniversalBle.disconnect(id);
       } catch (_) {}
       _cleanup();
       notifyListeners();
@@ -152,11 +209,11 @@ class GaugeConnection extends ChangeNotifier {
   }
 
   Future<void> disconnect() async {
-    final d = _device;
+    final id = _id;
     _cleanup();
-    if (d != null) {
+    if (id != null) {
       try {
-        await d.disconnect();
+        await UniversalBle.disconnect(id);
       } catch (_) {}
     }
     notifyListeners();
@@ -167,8 +224,9 @@ class GaugeConnection extends ChangeNotifier {
     _connSub?.cancel();
     _statusSub = null;
     _connSub = null;
-    _cfgChar = _cmdChar = _statusChar = _otaCtl = _otaData = null;
-    _device = null;
+    _id = null;
+    _hasOta = false;
+    _mtu = 23;
     connected = false;
     config = null;
     status = null;
@@ -192,11 +250,11 @@ class GaugeConnection extends ChangeNotifier {
   }
 
   Future<void> refreshConfig() async {
-    final c = _cfgChar;
-    if (c == null || _readingCfg) return;
+    final id = _id;
+    if (id == null || _readingCfg) return;
     _readingCfg = true;
     try {
-      final v = await c.read();
+      final v = await UniversalBle.read(id, GaugeUuids.service, GaugeUuids.config);
       final m = jsonDecode(utf8.decode(v)) as Map<String, dynamic>;
       config = GaugeConfig.fromJson(m);
       _lastRev = config!.rev;
@@ -248,9 +306,7 @@ class GaugeConnection extends ChangeNotifier {
     _sending = true;
     try {
       while (true) {
-        final c = _cmdChar;
-        final d = _device;
-        if (c == null || d == null) break;
+        if (_id == null) break;
 
         final lines = <String>[];
         if (_pendingJog.abs() >= 0.005) {
@@ -258,7 +314,11 @@ class GaugeConnection extends ChangeNotifier {
         }
         _pendingJog = 0;
         // The gauge's command queue holds 16 lines; stay under that.
-        while (_queue.isNotEmpty && lines.length < 12) {
+        // A single write can be at most 512 bytes; stay well under.
+        var bytes = lines.fold<int>(0, (n, l) => n + l.length + 1);
+        while (_queue.isNotEmpty && lines.length < 12 &&
+            (lines.isEmpty || bytes + _queue.first.length + 1 <= 480)) {
+          bytes += _queue.first.length + 1;
           lines.add(_queue.removeAt(0));
         }
         if (_pendingRpm != null && lines.length < 12) {
@@ -269,7 +329,8 @@ class GaugeConnection extends ChangeNotifier {
 
         final data = utf8.encode(lines.join('\n'));
         try {
-          await c.write(data, allowLongWrite: data.length > d.mtuNow - 3);
+          // Android splits a write longer than one packet automatically.
+          await _write(GaugeUuids.command, data);
         } catch (e) {
           error = 'Send failed: $e';
           notifyListeners();
@@ -284,7 +345,7 @@ class GaugeConnection extends ChangeNotifier {
   // ------------------------------------------------------------ OTA
 
   /// Firmware 0.5.0 and later can be updated over Bluetooth.
-  bool get otaSupported => _otaCtl != null && _otaData != null;
+  bool get otaSupported => _id != null && _hasOta;
 
   void _checkOtaError() {
     final s = status;
@@ -297,21 +358,20 @@ class GaugeConnection extends ChangeNotifier {
   /// gauge after it's written to flash, so it can't be overrun. When the
   /// gauge confirms, it reboots into the new firmware (and disconnects).
   Future<void> updateFirmware(Uint8List bin, void Function(double) onProgress) async {
-    final ctl = _otaCtl, dat = _otaData, d = _device;
-    if (ctl == null || dat == null || d == null) {
+    if (!otaSupported) {
       throw Exception('This gauge firmware has no Bluetooth update support. Flash it once over USB.');
     }
     try {
-      await ctl.write(utf8.encode('begin ${bin.length}'));
+      await _write(GaugeUuids.otaCtl, utf8.encode('begin ${bin.length}'));
       await Future.delayed(const Duration(milliseconds: 250)); // let a fresh status arrive
       _checkOtaError();
 
-      final chunk = (d.mtuNow - 3).clamp(20, 509).toInt();
+      final chunk = (_mtu - 3).clamp(20, 509).toInt();
       var n = 0;
       for (var off = 0; off < bin.length; off += chunk) {
         if (!connected) throw Exception('Gauge disconnected');
         final end = math.min(off + chunk, bin.length);
-        await dat.write(bin.sublist(off, end));
+        await _write(GaugeUuids.otaData, bin.sublist(off, end));
         if (++n % 16 == 0) {
           _checkOtaError();
           onProgress(end / bin.length);
@@ -319,7 +379,8 @@ class GaugeConnection extends ChangeNotifier {
       }
       onProgress(1);
 
-      await ctl.write(utf8.encode('end'), timeout: 30); // gauge verifies the image here
+      await _write(GaugeUuids.otaCtl, utf8.encode('end'),
+          timeout: const Duration(seconds: 30)); // gauge verifies the image here
       final t0 = DateTime.now();
       while (DateTime.now().difference(t0).inSeconds < 15) {
         if (status?.ota == 2) return;
@@ -329,7 +390,7 @@ class GaugeConnection extends ChangeNotifier {
       throw Exception('Gauge did not confirm the update');
     } catch (_) {
       try {
-        await ctl.write(utf8.encode('abort'));
+        if (_id != null) await _write(GaugeUuids.otaCtl, utf8.encode('abort'));
       } catch (_) {}
       rethrow;
     }
