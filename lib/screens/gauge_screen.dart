@@ -292,11 +292,11 @@ class _SetupTab extends StatelessWidget {
       ),
       NumberSetting(
         label: 'Pulses per revolution',
-        help: 'For MSD / tach adapters or 2-strokes',
+        help: 'For MSD / tach adapters, 2-strokes, or an alternator W terminal (diesels)',
         value: cfg.ppr,
         decimals: 2,
         min: 0.25,
-        max: 16,
+        max: 64,
         onChanged: (v) => conn.set('ppr', v),
       ),
       NumberSetting(
