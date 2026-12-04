@@ -53,7 +53,7 @@ class _GaugeAppState extends State<GaugeApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Gauge Setup',
+      title: 'GaugeTach',
       debugShowCheckedModeBanner: false,
       themeMode: ThemeMode.system,
       theme: buildGaugeTheme(Brightness.light),
